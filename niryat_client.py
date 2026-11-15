@@ -39,6 +39,17 @@ def _extract_hs_code(full_text: str) -> str | None:
         match = re.search(pattern, full_text)
         if match:
             return match.group(1)
+    # A 4-digit HS heading, accepted only when the text itself labels it as an HS code or heading ("HS 6109",
+    # "**6109** is the main HS heading"). A bare bold number is not enough: it could be a year or a count.
+    # NiryatAI often answers at this level; the TradeStat check below still has to find that exact heading.
+    heading_patterns = [
+        r"\bHSN?(?:\s+(?:code|heading))?\s*[:\-]?\s*\*{0,2}\s*(\d{4})(?!\d)",
+        r"\*\*(\d{4})\*\*[^\n]{0,60}\bHS\b",
+    ]
+    for pattern in heading_patterns:
+        match = re.search(pattern, full_text, flags=re.IGNORECASE)
+        if match:
+            return match.group(1)
     return None
 
 
@@ -77,5 +88,15 @@ async def get_trade_data(hs_code: str, trade_type: str = "export", year: str = "
         "NIRYAT_TRADEDATA_TIMEOUT_SECONDS", 90.0,
     )
     if "error" not in result:
-        result["found"] = bool(result.get("data"))
+        # The service returns the WHOLE table when the code matches nothing, so a non-empty list proves nothing.
+        # Keep only the rows whose own code starts with the proposed one (rows have no HSCode key: not a match).
+        wanted = "".join(ch for ch in hs_code if ch.isdigit())
+        rows = result.get("data") if isinstance(result.get("data"), list) else []
+        matching = [
+            row for row in rows
+            if isinstance(row, dict) and wanted
+            and "".join(ch for ch in str(row.get("HSCode", "")) if ch.isdigit()).startswith(wanted)
+        ]
+        result["data"] = matching
+        result["found"] = bool(matching)
     return result

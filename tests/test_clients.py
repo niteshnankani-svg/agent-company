@@ -162,10 +162,33 @@ def test_chat_without_a_code_is_not_an_error_but_not_extracted(transport, monkey
 
 def test_trade_data_adds_the_found_flag(transport, monkeypatch):
     monkeypatch.setenv("NIRYAT_TRADEDATA_URL", "https://niryat.example/tradedata")
-    transport.handler = lambda r: httpx.Response(200, json={"data": [{"Commodity": "T-SHIRTS"}], "intel": {}})
+    transport.handler = lambda r: httpx.Response(200, json={"data": [{"HSCode": "6109", "Commodity": "T-SHIRTS"}], "intel": {}})
     assert run(lambda: niryat_client.get_trade_data("6109"))["found"] is True
     transport.handler = lambda r: httpx.Response(200, json={"data": [], "intel": {}})
     assert run(lambda: niryat_client.get_trade_data("0000"))["found"] is False
+
+
+def test_trade_data_whole_table_for_an_unknown_code_is_not_a_match(transport, monkeypatch):
+    """The real service returns EVERY row when the code matches nothing. That must not count as found."""
+    monkeypatch.setenv("NIRYAT_TRADEDATA_URL", "https://niryat.example/tradedata")
+    table = [{"HSCode": "0101", "Commodity": "LIVE HORSES"}, {"HSCode": "0102", "Commodity": "LIVE BOVINE ANIMALS"}]
+    transport.handler = lambda r: httpx.Response(200, json={"data": table, "intel": {}})
+    out = run(lambda: niryat_client.get_trade_data("9999"))
+    assert out["found"] is False and out["data"] == []
+
+
+def test_trade_data_keeps_only_rows_for_the_proposed_code(transport, monkeypatch):
+    monkeypatch.setenv("NIRYAT_TRADEDATA_URL", "https://niryat.example/tradedata")
+    table = [{"HSCode": "6108", "Commodity": "SLIPS"}, {"HSCode": "6109", "Commodity": "T-SHIRTS, KNITTED"}]
+    transport.handler = lambda r: httpx.Response(200, json={"data": table, "intel": {}})
+    out = run(lambda: niryat_client.get_trade_data("6109"))
+    assert out["found"] is True and [r["HSCode"] for r in out["data"]] == ["6109"]
+
+
+def test_trade_data_rows_without_a_code_are_not_a_match(transport, monkeypatch):
+    monkeypatch.setenv("NIRYAT_TRADEDATA_URL", "https://niryat.example/tradedata")
+    transport.handler = lambda r: httpx.Response(200, json={"data": [{"Commodity": "T-SHIRTS"}], "intel": {}})
+    assert run(lambda: niryat_client.get_trade_data("6109"))["found"] is False
 
 
 CASE_A = """# Cotton T-Shirts - HS Code
@@ -179,11 +202,34 @@ CASE_A = """# Cotton T-Shirts - HS Code
 """
 
 
+# What the deployed NiryatAI service actually replied for "What is the HS code for cotton t-shirts?" (trimmed):
+# it names the 4-digit heading and gives an 8-digit number only as an example.
+REAL_REPLY = """# HS Code for Cotton T-Shirts
+
+## Primary HS Codes for Cotton T-Shirts
+
+**6109** is the main HS heading for **knitted t-shirts**, which includes cotton t-shirts.
+
+The database matches show:
+- **HS 6109** - **T-shirts, knit** (India exports **Rs 2,092 million** annually)
+
+Chapter 62 garments (woven) are different: t-shirts are classified under Chapter 61.
+
+A customs broker will confirm the exact 8-digit code (e.g., 61091010 for cotton t-shirts plain knit)."""
+
+
 @pytest.mark.parametrize("text,expected", [
     (CASE_A, "61091000"),
     ("## Primary HS Code: **61091000**\n\n**HS Code:** 61091000", "61091000"),
     ("HS Code: 610910", "610910"),
-    ("the code is **6109**", None),  # four digits is a chapter heading, not a code we accept
+    ("the code is **6109**", None),  # a bare four-digit number is not enough: it could be a year or a count
+    ("sales grew **2024** over the last year", None),
+    ("HS Chapter 61 covers knitted apparel", None),
+    ("HS Code: 6109", "6109"),  # a four-digit heading is accepted only when the text labels it as an HS code
+    ("**6109** is the main HS heading for knitted t-shirts", "6109"),
+    ("The database matches show:\n- **HS 6109** - T-shirts, knit", "6109"),
+    ("HS 61091010 for plain knit", None),  # longer unlabelled-by-bold numbers are not guessed at
+    (REAL_REPLY, "6109"),
     ("no code here", None),
 ])
 def test_hs_code_extraction(text, expected):

@@ -75,6 +75,11 @@ def run_export(raw_input: str, fields: Optional[dict], feedback: Optional[str] =
         if commodity
         else f"HS code {hs_code} applies to {truncate(product, 200)}."
     )
+    if len(hs_code) < 6:
+        answer += (
+            f" This is the {len(hs_code)}-digit heading, not the full 8-digit code that customs forms need: "
+            "confirm the 8-digit code before filing."
+        )
     if signal:
         answer += f" Market signal: {signal}"
     return DepartmentResult(

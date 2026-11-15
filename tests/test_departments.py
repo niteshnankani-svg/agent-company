@@ -236,6 +236,24 @@ def test_export_verified_code_is_answered_with_both_sources(monkeypatch):
     assert r.confidence.kind == "none"
 
 
+def test_export_four_digit_heading_is_answered_with_a_clear_caveat(monkeypatch):
+    chat = {"full_answer": "**6109** is the main HS heading", "hs_code": "6109", "extraction_ok": True}
+    monkeypatch.setattr(export_compliance, "ask_export_question", returns(chat))
+    monkeypatch.setattr(export_compliance, "get_trade_data", returns(
+        {"found": True, "data": [{"HSCode": "6109", "Commodity": "T-SHIRTS, KNITTED"}], "intel": {}}))
+    r = assert_valid(export_compliance.run_export("cotton t-shirts", {}))
+    assert r.status == "answered" and "6109" in r.answer
+    assert "4-digit heading" in r.answer and "8-digit code" in r.answer
+
+
+def test_export_full_code_has_no_heading_caveat(monkeypatch):
+    monkeypatch.setattr(export_compliance, "ask_export_question", returns(CHAT_OK))
+    monkeypatch.setattr(export_compliance, "get_trade_data", returns(
+        {"found": True, "data": [{"HSCode": "61091000", "Commodity": "T-SHIRTS"}], "intel": {}}))
+    r = assert_valid(export_compliance.run_export("cotton t-shirts", {}))
+    assert "4-digit heading" not in r.answer
+
+
 def test_export_code_not_in_tradestat_goes_to_a_human(monkeypatch):
     monkeypatch.setattr(export_compliance, "ask_export_question", returns(CHAT_OK))
     monkeypatch.setattr(export_compliance, "get_trade_data", returns({"found": False, "data": []}))
