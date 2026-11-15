@@ -538,3 +538,43 @@ The inbox returns the user's request text (truncated to 500 characters in the li
 ## D-062 — Documentation
 
 `README.md` is rewritten from the code as it now stands (what runs, how to run, test, deploy and eval it, and what is not true yet). `HOW_IT_WORKS.md` is rewritten for the rebuilt system and keeps the Phase 0 defect list with what happened to each. `docs/SERVICES.md` replaced the MCP document. `frontend/README.md` was rewritten in Phase 2 and updated since.
+
+## D-063 — The model pickles are deleted (on your instruction, after the merge)
+
+**Chosen:** `models/finance/ap_classifier.pkl`, `ap_label_encoder.pkl`, `credit_risk_scaler.pkl` and `credit_risk_xgb.pkl` are removed from the working tree. `*.pkl` and `models/` are now git-ignored so trained pickles cannot be committed again, and `train_ap_classifier.py` creates its output directory itself.
+
+**Why it is safe for the running system:** nothing in the API, graph, departments, tests or Docker image loads them (the image already excluded `models/`). Finance uses a rule-based policy, not a trained model.
+
+**What is lost, and what is not:** the two AP files can be regenerated with `train_ap_classifier.py` (fixed random seed, but not guaranteed byte-identical). **The two `credit_risk_*` files cannot be regenerated from this repository: there is no training script for the credit model.** They remain in git history (the commits before this one), so `git show <earlier-commit>:models/finance/credit_risk_xgb.pkl` recovers them. An outside tool ("Company Desk") was once said to read these files; if it still does, restore them from history.
+
+**Supersedes** the "left in place" part of D-061.
+
+## D-064 — Anthropic's own API replaces AWS Bedrock
+
+**Chosen:** the router fallback (`orchestrator.llm_classify`), Finance extraction and the verifier now call Anthropic's API directly through `anthropic.Anthropic`, using `ANTHROPIC_API_KEY`. `clients.get_bedrock_client` became `get_anthropic_client` (still created on first use, never at import). Settings: `ANTHROPIC_TIMEOUT_SECONDS` (10) and `ANTHROPIC_MAX_RETRIES` (1) replace `BEDROCK_TIMEOUT_SECONDS` and `BEDROCK_MAX_RETRIES`; `BEDROCK_REGION` is gone. `ROUTER_MODEL_ID` now defaults to `claude-haiku-4-5` (a plain model name, not a Bedrock inference-profile ID). `anthropic[bedrock]` and `boto3` are removed from `requirements.txt`. `/ready` gains `dependencies.anthropic_key` (present or absent only, never the value); a missing key makes the API `degraded`.
+
+**Embeddings:** the Bedrock (Titan) embedder is deleted, and `EMBEDDING_PROVIDER=bedrock` is now an unknown provider, which logs an error and leaves the cache off. `local` is the only provider. Anthropic offers no embeddings endpoint, so a hosted provider would need a third party and its own key; I did not add one unasked. The cache was already off by default.
+
+**Rejected:** (a) keeping Bedrock behind a switch: you removed AWS, and two backends double the paths to test. (b) A newer default model: Haiku 4.5 accepts `temperature: 0` and a forced `tool_choice`, which the extraction and verifier calls use; newer models reject one or both with a 400, so changing `ROUTER_MODEL_ID` needs a code check, not just a new name. (c) Probing Anthropic in `/ready`: it would cost a model call.
+
+**Not verified:** nothing here has called Anthropic's API. Tests replace the client, and one test only builds it (timeout, retries and the `api.anthropic.com` host). Whether `claude-haiku-4-5` is the exact name your account can use, and how well it judges claims, is for your first live run.
+
+**At 100x load:** unchanged in shape: one Haiku call per routed-by-fallback request, extraction and verification. The limit is now your Anthropic account's rate limit, not AWS quotas; 429s are retried once and then treated as "unavailable" (D-037).
+
+**Supersedes** the Bedrock parts of D-018 (clients and their settings), D-022 (embedding providers), D-026 (extraction model), D-033 and D-037 (the outage described there is now an Anthropic outage), D-051 (dependency list) and D-053 (what `/ready` reports). Earlier entries are left as written.
+
+## D-065 — Export: accept a labelled 4-digit HS heading, and never trust a "found" that is only a non-empty list
+
+**What happened:** on your first real run, NiryatAI replied to "What is the HS code for cotton t-shirts?" with the 4-digit heading **6109** (and an 8-digit number only as an example). The extractor accepted only 6 to 8 digits, so a good answer went to a person as `hs_code_not_identified`. That strictness came from the original code and was never a recorded decision.
+
+**Chosen (1), extraction:** a 4-digit heading is accepted only when the text itself labels it ("HS 6109", "HS Code: 6109", "**6109** is the main HS heading"). A bare 4-digit number is not (it could be a year or a count). Full 6 to 8 digit patterns still win when present. The answer then carries an explicit line: this is the 4-digit heading, not the full 8-digit code customs forms need; confirm it before filing.
+
+**Chosen (2), the TradeStat check:** reading NiryatAI's `scraper.py` showed that when a code matches nothing it returns the **whole table**, so `found = bool(data)` was true for nonsense and the first row, unrelated to the code, was used as its record. `get_trade_data` now keeps only rows whose own `HSCode` starts with the proposed code; no matching row (or rows with no `HSCode` key) means `found: False`, which sends the request to a person with `hs_code_not_in_tradestat`. The verifier is no longer the only thing standing between a wrong code and an answer.
+
+**Rejected:** (a) sending every heading-level reply to a person: it makes the Export department almost never answer against this service. (b) Accepting any bold 4-digit number: false positives. (c) Fixing the whole-table fallback in NiryatAI itself: it is your other project and I can only read it; the guard on this side is needed anyway.
+
+**Risk I am accepting:** a heading-level answer is released without a person, labelled as a heading. If you would rather have a person decide every time the service gives only a heading, that is a one-line change.
+
+**Not verified:** the live row shape. The `HSCode` key is taken from NiryatAI's own filter in `scraper.py`. If TradeStat's table uses another key, every Export check fails closed (to a person) and `hs_code_not_in_tradestat` will say so.
+
+**At 100x load:** unchanged; one TradeStat request per Export question, which is a scrape of a government site (see D-053 on `/ready`).
